@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>蹲货助手</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#dashboard"><span>◈</span> 蹲货助手 <small>LOCAL</small></a>
+    <div class="header-status"><span class="pulse"></span><span id="server-status">本地服务运行中</span></div>
+  </header>
+  <div class="shell">
+    <aside>
+      <nav>
+        <a class="nav-link active" href="#dashboard" data-view="dashboard">概览</a>
+        <a class="nav-link" href="#rules" data-view="rules">监控规则 <span id="rule-count" class="badge">0</span></a>
+        <a class="nav-link" href="#records" data-view="records">命中记录</a>
+        <a class="nav-link" href="#settings" data-view="settings">通知设置</a>
+      </nav>
+      <div class="source-note"><b>当前采集源</b><br/><span id="source-status">正在读取设置</span><br/><span>登录和验证码均需手动处理</span></div>
+    </aside>
+    <main>
+      <section id="dashboard" class="view active">
+        <div class="page-head"><div><p class="eyebrow">MONITORING CENTER</p><h1>今天的蹲货情况</h1><p class="muted">规则持续运行时，新的合适商品会出现在这里。</p></div><button class="primary" id="new-rule-top">+ 新建规则</button></div>
+        <div class="stats">
+          <article><span>启用规则</span><strong id="stat-enabled">0</strong><em>正在监控</em></article>
+          <article><span>今日命中</span><strong id="stat-today">0</strong><em>满足筛选条件</em></article>
+          <article><span>最近检查</span><strong id="stat-last">—</strong><em>所有规则</em></article>
+        </div>
+        <div class="section-title"><h2>最近命中</h2><button class="text-button" data-goto="records">查看全部</button></div>
+        <div id="recent-records" class="record-list empty">还没有命中记录。可在规则页点击“立即检查”验证流程。</div>
+      </section>
+
+      <section id="rules" class="view">
+        <div class="page-head"><div><p class="eyebrow">RULES</p><h1>监控规则</h1><p class="muted">设置关键词、价格与文本条件，命中才提醒。</p></div><button class="primary" id="new-rule">+ 新建规则</button></div>
+        <div id="rules-list" class="rules-grid"></div>
+      </section>
+
+      <section id="records" class="view">
+        <div class="page-head"><div><p class="eyebrow">HISTORY</p><h1>命中记录</h1><p class="muted">同一商品仅提醒一次；记录保留最近 1,000 条。</p></div></div>
+        <div id="all-records" class="record-list empty">暂无记录</div>
+      </section>
+
+      <section id="settings" class="view">
+        <div class="page-head"><div><p class="eyebrow">NOTIFICATIONS</p><h1>通知设置</h1><p class="muted">浏览器桌面提醒默认可用；填写 SMTP 后可开启邮件提醒。</p></div></div>
+        <form id="settings-form" class="settings-card">
+          <div class="form-grid"><label>采集模式<select id="source_mode"><option value="demo">本地演示（验证规则和通知）</option><option value="xianyu">闲鱼浏览器会话</option></select></label><label>页面最长等待（秒）<input id="page_wait_seconds" type="number" min="15" max="180" value="60" /></label></div>
+          <p class="hint">闲鱼模式会连接本工具打开的独立 Chrome。出现登录、验证码或加载缓慢时，标签页会保留供你手动处理。</p>
+          <div class="browser-row"><div><b id="browser-state">尚未连接浏览器</b><small id="browser-message">切换到闲鱼模式后，先打开登录浏览器。</small></div><button class="secondary" type="button" id="open-login">打开登录浏览器</button></div>
+          <label class="switch-row"><span><b>邮件提醒</b><small>命中商品时发送到指定邮箱</small></span><input id="email_enabled" type="checkbox" /><i class="switch"></i></label>
+          <div class="form-grid"><label>SMTP 服务器<input id="smtp_host" placeholder="smtp.qq.com" /></label><label>端口<input id="smtp_port" type="number" placeholder="465" /></label><label>发件邮箱<input id="smtp_user" type="email" placeholder="name@example.com" /></label><label>SMTP 授权码<input id="smtp_password" type="password" placeholder="不会显示在页面上" /></label></div>
+          <label>收件邮箱<input id="email_to" type="email" placeholder="alerts@example.com" /></label>
+          <div class="form-actions"><button type="button" class="secondary" id="notification-test">测试桌面提醒</button><button class="primary" type="submit">保存设置</button></div>
+        </form>
+      </section>
+    </main>
+  </div>
+  <dialog id="rule-modal">
+    <form id="rule-form" method="dialog">
+      <div class="modal-head"><div><p class="eyebrow">MONITOR RULE</p><h2 id="modal-title">新建规则</h2></div><button class="icon-button" type="button" data-close>×</button></div>
+      <input id="rule-id" type="hidden" />
+      <div class="form-grid"><label>规则名称 *<input id="name" required placeholder="如：N100 小主机" /></label><label>检查间隔（秒）<input id="interval_seconds" type="number" min="30" value="300" /></label></div>
+      <label>搜索关键词<input id="keyword" placeholder="如：N100 小主机" /></label>
+      <label>或搜索链接<input id="search_url" type="url" placeholder="https://www.goofish.com/..." /></label>
+      <div class="form-grid"><label>最低价格<input id="min_price" type="number" min="0" placeholder="300" /></label><label>最高价格<input id="max_price" type="number" min="0" placeholder="800" /></label></div>
+      <div class="form-grid"><label>必须包含<input id="required_terms" placeholder="N100, 16G" /></label><label>匹配方式<select id="required_mode"><option value="all">全部包含</option><option value="any">任一包含</option></select></label></div>
+      <label>排除词<input id="excluded_terms" placeholder="求购, 维修, 配件, 空壳" /></label>
+      <label class="check-row"><input id="enabled" type="checkbox" checked /> 保存后立即启用</label>
+      <p class="hint">多个词请用逗号分隔。真实采集连接前，可用“立即检查”验证筛选和去重。</p>
+      <div class="form-actions"><button class="secondary" type="button" data-close>取消</button><button class="primary" type="submit">保存规则</button></div>
+    </form>
+  </dialog>
+  <div id="toast" role="status"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
