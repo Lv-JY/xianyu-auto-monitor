@@ -260,6 +260,8 @@ def record_hits(rule: dict[str, Any], candidates: list[dict[str, Any]]) -> list[
     ids = list(seen)[-5000:]
     rule["last_run_at"] = now()
     rule["last_status"] = f"检查完成，发现 {len(candidates)} 个，命中 {len(hits)} 个"
+    if not candidates and STORE["settings"]["source_mode"] == "xianyu":
+        rule["last_status"] = "检查完成，闲鱼未找到相关商品"
     replace_rule(
         rule,
         seen_ids=ids,
@@ -273,7 +275,7 @@ class BusyError(RuntimeError):
     pass
 
 
-def run_rule(rule_id: str, *, scheduled: bool = False) -> dict[str, Any] | None:
+def run_rule(rule_id: str, *, scheduled: bool = False, preview: bool = False) -> dict[str, Any] | None:
     with LOCK:
         rule = find_rule(rule_id)
         if scheduled and (not is_due(rule) or rule_id in RUNNING):
@@ -285,7 +287,7 @@ def run_rule(rule_id: str, *, scheduled: bool = False) -> dict[str, Any] | None:
     try:
         # 采集可能耗时数分钟。期间允许查询、编辑、暂停和删除规则。
         try:
-            if settings["source_mode"] == "xianyu":
+            if preview or settings["source_mode"] == "xianyu":
                 collector = XianyuCdpCollector(settings["page_wait_seconds"], keep_failed=not scheduled)
             else:
                 collector = DemoCollector()
@@ -297,13 +299,29 @@ def run_rule(rule_id: str, *, scheduled: bool = False) -> dict[str, Any] | None:
                 else "请检查浏览器或网络连接"
             )
             with LOCK:
-                if any(r is rule for r in STORE["rules"]) and settings is STORE["settings"]:
+                if not preview and any(r is rule for r in STORE["rules"]) and settings is STORE["settings"]:
                     replace_rule({**rule, "last_run_at": now(), "last_status": f"检查失败：{message}"})
             raise RuntimeError(message) from error
 
         with LOCK:
             if not any(r is rule for r in STORE["rules"]) or settings is not STORE["settings"]:
                 return {"hits": [], "checked": 0, "status": "规则或设置已变更，已忽略本次结果"}
+            if preview:
+                rows = []
+                for item in candidates:
+                    passed, reason = match(rule, item)
+                    rows.append(
+                        {
+                            "title": item["title"],
+                            "url": item["url"],
+                            "price": item["price"],
+                            "passed": passed,
+                            "reason": reason,
+                        }
+                    )
+                count = sum(row["passed"] for row in rows)
+                summary = f"搜索到 {len(rows)} 件商品，{count} 件符合规则" if rows else "闲鱼未找到相关商品"
+                return {"rows": rows, "status": summary}
             updated = rule.copy()
             hits = record_hits(updated, candidates)
             status = updated["last_status"]
@@ -476,10 +494,10 @@ class AppHandler(SimpleHTTPRequestHandler):
                 with LOCK:
                     commit(rules=STORE["rules"] + [result])
                 status = HTTPStatus.CREATED
-            elif method == "POST" and re.fullmatch(r"/api/rules/[^/]+/run", self.path):
+            elif method == "POST" and re.fullmatch(r"/api/rules/[^/]+/(run|preview)", self.path):
                 if payload:
                     raise ValueError("请直接运行规则，不接受外部商品数据")
-                result = run_rule(self.path.split("/")[3])
+                result = run_rule(self.path.split("/")[3], preview=self.path.endswith("/preview"))
             elif method in ("PUT", "DELETE") and re.fullmatch(r"/api/rules/[^/]+", self.path):
                 with LOCK:
                     rule = find_rule(self.path.split("/")[-1])

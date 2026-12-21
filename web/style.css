@@ -668,3 +668,30 @@ dialog .form-actions {
     padding-block: 8px;
   }
 }
+
+#preview-title, .preview-row {
+  overflow-wrap: anywhere;
+}
+#preview-status {
+  margin: 12px 0 4px;
+}
+#preview-items {
+  margin-top: 16px;
+}
+.preview-row {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+}
+.preview-row strong {
+  white-space: nowrap;
+}
+.preview-row small {
+  margin-top: 5px;
+}
+.preview-row .passed {
+  color: var(--teal);
+  font-weight: 600;
+}

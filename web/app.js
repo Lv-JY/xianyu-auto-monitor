@@ -160,6 +160,7 @@ function ruleCard(rule) {
     <div class="rule-status">${esc(rule.last_status)}<time>${esc(rule.last_run_at)}</time></div>
     <div class="rule-actions">
       <button class="run" data-run="${id}" ${running ? "disabled" : ""}>${running ? "检查中…" : "立即检查"}</button>
+      <button data-preview="${id}" ${running ? "disabled" : ""}>闲鱼试搜</button>
       <button data-edit="${id}">编辑</button>
       <button data-toggle="${id}">${rule.enabled ? "暂停" : "启用"}</button>
       <button class="danger" data-delete="${id}">删除</button>
@@ -238,6 +239,37 @@ function readRuleForm() {
   };
 }
 
+let previewRequest = 0;
+
+async function previewRule(rule, path) {
+  const request = ++previewRequest;
+  const modal = $("#preview-modal");
+  const status = $("#preview-status");
+  $("#preview-title").textContent = "闲鱼试搜 · " + rule.name;
+  status.textContent = "正在读取闲鱼搜索页…";
+  $("#preview-items").replaceChildren();
+  modal.showModal();
+  try {
+    const result = await api(path + "/preview", "POST", {});
+    if (request !== previewRequest) return;
+    status.textContent = result.status;
+    $("#preview-items").innerHTML = (result.rows || [])
+      .map((item) => {
+        const title = esc(item.title);
+        const link = /^https:\/\/(www\.)?goofish\.com\//i.test(item.url)
+          ? `<a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${title} ↗</a>`
+          : title;
+        return `<article class="preview-row">
+          <div>${link}<small class="${item.passed ? "passed" : ""}">${esc(item.reason)}</small></div>
+          <strong>${formatPrice(item.price)}</strong>
+        </article>`;
+      })
+      .join("");
+  } catch (error) {
+    if (request === previewRequest) status.textContent = error.message;
+  }
+}
+
 document.addEventListener("click", async (event) => {
   const btn = event.target.closest("button");
   if (!btn) return;
@@ -245,10 +277,10 @@ document.addEventListener("click", async (event) => {
     location.hash = btn.dataset.goto;
     return;
   }
-  if (btn.matches("[data-close]")) return $("#rule-modal").close();
+  if (btn.matches("[data-close]")) return btn.closest("dialog").close();
   if (btn.id === "new-rule" || btn.id === "new-rule-top") return openModal();
-  const { run, edit, toggle, delete: remove } = btn.dataset;
-  const id = run || edit || toggle || remove;
+  const { run, preview, edit, toggle, delete: remove } = btn.dataset;
+  const id = run || preview || edit || toggle || remove;
   if (!id) return;
   const rule = state.rules.find((item) => item.id === id);
   if (edit) return openModal(rule);
@@ -262,16 +294,20 @@ document.addEventListener("click", async (event) => {
     } else if (toggle) {
       await api(path, "PUT", { enabled: !rule.enabled });
       toast(rule.enabled ? "规则已暂停" : "规则已启用");
-    } else if (run) {
+    } else if (run || preview) {
       state.pending.add(id);
       renderRules();
+      if (preview) {
+        await previewRule(rule, path);
+        return;
+      }
       const result = await api(path + "/run", "POST", {});
       toast(result.status);
     }
   } catch (error) {
     toast(error.message);
   } finally {
-    if (run) state.pending.delete(id);
+    if (run || preview) state.pending.delete(id);
     btn.disabled = false;
     await refresh();
   }

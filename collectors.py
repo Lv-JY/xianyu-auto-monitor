@@ -133,6 +133,39 @@ def open_xianyu_browser() -> dict[str, Any]:
         raise RuntimeError("启动超时，请先关闭本工具的独立浏览器再重试")
 
 
+# 只读搜索页渲染出的商品。登录框、空结果和推荐列表可能同时存在。
+SEARCH_SNAPSHOT = r"""
+() => {
+    const visible = el => el && el.getClientRects().length > 0 &&
+        getComputedStyle(el).visibility !== 'hidden';
+    const shown = selector => [...document.querySelectorAll(selector)].some(visible);
+    if (shown('iframe#alibaba-login-box, iframe[src*="passport.goofish.com/mini_login"]'))
+        return {state: 'login'};
+    if (shown('iframe#baxia-dialog-content, iframe[src*="captcha"], #nocaptcha'))
+        return {state: 'verify'};
+    if (shown('[class*="empty-text-notfound"], [class*="empty-feed-container"]'))
+        return {state: 'empty'};
+
+    const anchors = document.querySelectorAll('a[href*="/item"], a[href*="/detail"], a[href*="/offer"]');
+    const rows = [];
+    for (const a of anchors) {
+        if (!visible(a) || a.closest('[class*="recommend"], [class*="empty-feed"]')) continue;
+        const card = a.closest('[class*="feeds-item-wrap"], article, li, [class*="card-wrap"]') || a;
+        const title = card.querySelector('[class*="main-title"], [class*="row1-wrap-title"]');
+        const price = card.querySelector('[class*="price-wrap"]');
+        const seller = card.querySelector('[class*="seller-text"]');
+        const img = card.querySelector('img');
+        rows.push({
+            href: a.href, title: title?.innerText?.trim(), text: a.innerText.trim(),
+            priceText: price?.textContent?.trim(), seller: seller?.innerText?.trim(),
+            cardText: card.innerText.trim(), image: img?.currentSrc || img?.src || '', alt: img?.alt || ''
+        });
+    }
+    return {state: 'results', rows};
+}
+"""
+
+
 class XianyuCdpCollector(Collector):
     """连接用户已登录的可见 Chrome，不规避登录、验证码或风控。"""
 
@@ -160,42 +193,43 @@ class XianyuCdpCollector(Collector):
             try:
                 deadline = time.monotonic() + self.wait_ms / 1000
                 page.goto(search_url, wait_until="domcontentloaded", timeout=self.wait_ms)
-                links = page.locator('a[href*="/item"], a[href*="/detail"], a[href*="/offer"]')
-                # 只在能解析出价格和商品 ID 后结束等待，再给剩余卡片一次渲染机会。
-                found = []
-                while True:
-                    if not goofish_url(page.url, search=True):
-                        raise RuntimeError("已离开搜索页，请先完成登录或验证")
-                    raw_items = links.evaluate_all("""
-                      (anchors) => anchors.map((a) => {
-                        const card = a.closest('article, li, [class*=item], [class*=card]') || a.parentElement;
-                        const img = card?.querySelector('img');
-                        return { href: a.href, text: (a.innerText || '').trim(),
-                          cardText: (card?.innerText || '').trim(), image: img?.currentSrc || img?.src || '', alt: img?.alt || '' };
-                      })
-                    """)
-                    items = self._parse_items(raw_items)
-                    if found:
-                        return items or found
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        if items:
-                            return items
-                        raise TimeoutError
-                    found = items
-                    page.wait_for_timeout(min(remaining * 1000, 800 if items else 500))
+                return self._wait_for_items(page, deadline)
             except Exception as error:
                 keep_page_open = self.keep_failed
                 if "Timeout" in type(error).__name__:
                     raise RuntimeError(
-                        f"页面在 {self.wait_ms // 1000} 秒内仍未加载出商品；请确认登录和验证码后重试"
+                        f"等待 {self.wait_ms // 1000} 秒后仍未识别搜索结果，请检查网络、登录或页面结构"
                     ) from error
                 raise
             finally:
-                # 成功的检查关闭临时标签，仅手动检查失败时保留，方便确认网络、登录或验证码状态。
                 if not keep_page_open:
                     page.close()
                 browser.close()
+
+    def _wait_for_items(self, page: Any, deadline: float) -> list[dict[str, Any]]:
+        previous = None
+        while True:
+            if not goofish_url(page.url, search=True):
+                raise RuntimeError("已离开搜索页，请先完成登录或验证")
+            snapshot = page.evaluate(SEARCH_SNAPSHOT)
+            state = snapshot["state"]
+            if state == "login":
+                raise RuntimeError("闲鱼要求登录，请在独立浏览器中扫码登录后再检查")
+            if state == "verify":
+                raise RuntimeError("闲鱼要求安全验证，请在独立浏览器中手动完成后再检查")
+            items = self._parse_items(snapshot.get("rows", []))
+            # 连续两次结果相同后再返回。等待过程中若弹出登录框，不使用之前的卡片。
+            current = (state, [(item["id"], item["price"]) for item in items])
+            ready = bool(items) or state == "empty"
+            if ready and previous == current:
+                return items
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                if ready:
+                    return items
+                raise TimeoutError
+            previous = current
+            page.wait_for_timeout(min(remaining * 1000, 800 if ready else 500))
 
     @staticmethod
     def _parse_items(raw_items: list[dict[str, str]]) -> list[dict[str, Any]]:
@@ -206,8 +240,10 @@ class XianyuCdpCollector(Collector):
                 r"^/(item|detail|offer)(/|$)", urlparse(href).path, re.IGNORECASE
             ):
                 continue
+            # 闲鱼将货币符号、整数和小数分别渲染。优先读现价节点，避开标题和划线原价。
+            price_text = raw.get("priceText") or card_text
             price_match = re.search(
-                r"[¥￥]\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.,万千])", card_text
+                r"[¥￥]\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.,万千])", price_text
             )
             if not price_match:
                 continue
@@ -218,7 +254,9 @@ class XianyuCdpCollector(Collector):
                 item_id = parsed.path.rstrip("/").split("/")[-1]
                 if not item_id.isdigit():
                     continue
-            title = re.sub(r"\s+", " ", raw.get("alt") or text or card_text.splitlines()[0]).strip()
+            title = re.sub(
+                r"\s+", " ", raw.get("title") or raw.get("alt") or (text or card_text or " ").splitlines()[0]
+            ).strip()
             if len(title) < 2:
                 continue
             collected[item_id] = {
@@ -227,7 +265,7 @@ class XianyuCdpCollector(Collector):
                 "price": float(price_match.group(1).replace(",", "")),
                 "url": href,
                 "image": raw.get("image", ""),
-                "seller": "闲鱼卖家",
+                "seller": (raw.get("seller") or "闲鱼卖家")[:60],
                 "published_text": "页面发现",
             }
         return list(collected.values())

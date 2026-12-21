@@ -79,7 +79,7 @@
             <div>
               <p class="eyebrow">RULES</p>
               <h1>监控规则</h1>
-              <p class="muted">设置关键词、价格与文本条件，命中才提醒。</p>
+              <p class="muted">“闲鱼试搜”直接查询真实网页，仅预览筛选效果，不保存记录或发送提醒。</p>
             </div>
             <button class="primary" id="new-rule">+ 新建规则</button>
           </div>
@@ -181,6 +181,15 @@
         </section>
       </main>
     </div>
+    <dialog id="preview-modal" aria-labelledby="preview-title">
+      <div class="modal-head">
+        <h2 id="preview-title">闲鱼试搜</h2>
+        <button class="icon-button" type="button" aria-label="关闭试搜" data-close>×</button>
+      </div>
+      <p id="preview-status" role="status"></p>
+      <p class="hint">只检查筛选条件，不去重、不写入记录、不发送通知。</p>
+      <div id="preview-items"></div>
+    </dialog>
     <dialog id="rule-modal" aria-labelledby="modal-title">
       <form id="rule-form" method="dialog">
         <div class="modal-head">
