@@ -142,6 +142,28 @@ class MonitorTests(unittest.TestCase):
             smtp.login.assert_called_once_with("a@example.org", "fake")
             smtp.send_message.assert_called_once()
 
+    def test_one_email_per_check_with_all_matches(self):
+        app.STORE["settings"].update(
+            email_enabled=True,
+            smtp_host="smtp.invalid",
+            smtp_user="a@example.org",
+            smtp_password="fake",
+            email_to="b@example.org",
+        )
+        second = dict(ITEM, id="xianyu-43", url="https://www.goofish.com/item?id=43", price=350)
+        with (
+            patch.object(app.DemoCollector, "collect", return_value=[ITEM, second]),
+            patch("smtplib.SMTP_SSL") as client,
+        ):
+            self.assertEqual(len(app.run_rule(RULE)["hits"]), 2)
+            self.assertEqual(app.run_rule(RULE)["hits"], [])
+            send = client.return_value.__enter__.return_value.send_message
+            send.assert_called_once()
+            message = send.call_args.args[0]
+            self.assertIn("2 件商品", message["Subject"])
+            body = message.get_content()
+            self.assertLess(body.index(second["url"]), body.index(ITEM["url"]))
+
     def test_smtp_failure_preserves_hits_and_recovers(self):
         app.STORE["settings"].update(
             email_enabled=True,

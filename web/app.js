@@ -77,7 +77,11 @@ function render() {
     $("#smtp_password").placeholder = settings.has_smtp_password ? "已保存，留空保持不变" : "填写邮箱授权码";
     $("#clear-row").hidden = !settings.has_smtp_password;
   }
-  $("#source-status").textContent = settings.source_mode === "xianyu" ? "闲鱼浏览器会话" : "本地演示模式";
+  const live = settings.source_mode === "xianyu";
+  $("#source-status").textContent = live ? "闲鱼浏览器会话" : "本地演示模式";
+  $("#mode-note").textContent = live
+    ? "自动检查和立即检查使用闲鱼网页。"
+    : "当前为演示模式。自动检查和立即检查只使用示例商品。";
   $("#browser-state").textContent = browser.ready ? "闲鱼浏览器已连接" : "尚未连接浏览器";
   $("#browser-message").textContent = browser.message;
 }
@@ -178,7 +182,7 @@ async function refresh() {
     $("#server-status").textContent = "本地服务运行中";
     $(".header-status").classList.remove("offline");
     render();
-    fresh.forEach(desktopNotify);
+    desktopNotify(fresh);
   } catch (error) {
     if (generation !== requestId) return;
     $("#server-status").textContent = "连接服务失败";
@@ -186,13 +190,32 @@ async function refresh() {
     toast(error.message);
   }
 }
-function desktopNotify(record) {
-  if (!("Notification" in window) || Notification.permission !== "granted") return;
+function desktopNotify(records) {
+  if (!records.length || !("Notification" in window) || Notification.permission !== "granted") return;
+  const first = records[0];
+  const cheapest = records.reduce((a, b) => (a.price <= b.price ? a : b));
+  const drops = records.filter((r) => r.match_reason === "降价").length;
+  const single = records.length === 1;
+  const title = single
+    ? `${first.match_reason}：${first.title}`
+    : `新命中 ${records.length} 件商品${drops ? `，其中 ${drops} 件降价` : ""}`;
   try {
-    new Notification(`${record.match_reason}：${record.title}`, {
-      body: `${formatPrice(record.price)} · ${record.rule_name}`,
-      tag: record.record_id,
+    const notification = new Notification(title, {
+      body: single
+        ? `${formatPrice(first.price)} · ${first.rule_name}`
+        : `最低 ${formatPrice(cheapest.price)} · ${cheapest.title}`,
+      tag: first.record_id,
     });
+    notification.onclick = () => {
+      window.focus();
+      $("#search").value = "";
+      $("#kind").value = "";
+      $("#sort").value = "latest";
+      state.page = 1;
+      renderHistory();
+      location.hash = "records";
+      notification.close();
+    };
   } catch {
     toast("此浏览器无法显示桌面提醒");
   }
@@ -247,13 +270,27 @@ async function previewRule(rule, path) {
   const status = $("#preview-status");
   $("#preview-title").textContent = "闲鱼试搜 · " + rule.name;
   status.textContent = "正在读取闲鱼搜索页…";
+  $("#preview-summary").textContent = "";
   $("#preview-items").replaceChildren();
+  modal.scrollTop = 0;
   modal.showModal();
   try {
     const result = await api(path + "/preview", "POST", {});
     if (request !== previewRequest) return;
     status.textContent = result.status;
-    $("#preview-items").innerHTML = (result.rows || [])
+    const rows = result.rows || [];
+    if (rows.length) {
+      const prices = rows.map((item) => item.price);
+      const reasons = new Map();
+      for (const row of rows) {
+        if (!row.passed) reasons.set(row.reason, (reasons.get(row.reason) || 0) + 1);
+      }
+      const range = `本页价格 ${formatPrice(Math.min(...prices))} – ${formatPrice(Math.max(...prices))}`;
+      const excluded = Array.from(reasons, ([reason, count]) => `${reason} ${count} 件`);
+      $("#preview-summary").textContent = [range, ...excluded].join(" · ");
+    }
+    $("#preview-items").innerHTML = rows
+      .sort((a, b) => Number(b.passed) - Number(a.passed) || a.price - b.price)
       .map((item) => {
         const title = esc(item.title);
         const link = /^https:\/\/(www\.)?goofish\.com\//i.test(item.url)

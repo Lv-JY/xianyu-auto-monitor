@@ -695,3 +695,10 @@ dialog .form-actions {
   color: var(--teal);
   font-weight: 600;
 }
+
+#mode-note, #preview-summary {
+  color: var(--teal);
+  font-size: 14px;
+  font-weight: 550;
+  margin-bottom: 6px;
+}

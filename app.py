@@ -191,13 +191,23 @@ def match(rule: dict[str, Any], item: dict[str, Any]) -> tuple[bool, str]:
     return True, "命中"
 
 
-def send_email(record: dict[str, Any], settings: dict[str, Any]) -> str | None:
+def send_email(records: list[dict[str, Any]], settings: dict[str, Any]) -> str | None:
     try:
         message = EmailMessage()
-        message["Subject"] = f"[蹲货{record['match_reason']}] {record['title']} ¥{record['price']}"
+        first = records[0]
+        if len(records) == 1:
+            subject = f"[蹲货{first['match_reason']}] {first['title']} ¥{first['price']}"
+        else:
+            subject = f"[蹲货助手] {first['rule_name']} 命中 {len(records)} 件商品"
+        message["Subject"] = " ".join(subject.splitlines())
         message["From"] = settings["smtp_user"]
         message["To"] = settings["email_to"]
-        message.set_content(f"规则：{record['rule_name']}\n价格：¥{record['price']}\n链接：{record['url']}")
+        lines = [f"规则：{first['rule_name']}"]
+        for record in sorted(records, key=lambda item: item["price"]):
+            lines.extend(
+                ["", f"{record['match_reason']} · ¥{record['price']} · {record['title']}", record["url"]]
+            )
+        message.set_content("\n".join(lines))
         with smtplib.SMTP_SSL(
             settings["smtp_host"],
             int(settings["smtp_port"]),
@@ -325,17 +335,15 @@ def run_rule(rule_id: str, *, scheduled: bool = False, preview: bool = False) ->
             updated = rule.copy()
             hits = record_hits(updated, candidates)
             status = updated["last_status"]
-        for hit in hits if settings["email_enabled"] else []:
+        if hits and settings["email_enabled"]:
             with LOCK:
-                if settings is not STORE["settings"] or not any(r is updated for r in STORE["rules"]):
-                    break
-            email_error = send_email(hit, settings)
+                current = settings is STORE["settings"] and any(r is updated for r in STORE["rules"])
+            email_error = send_email(hits, settings) if current else None
             if email_error:
                 status += " · " + email_error
                 with LOCK:
                     if any(r is updated for r in STORE["rules"]):
                         replace_rule({**updated, "last_status": status})
-                break
         return {"hits": hits, "checked": len(candidates), "status": status}
     finally:
         with LOCK:

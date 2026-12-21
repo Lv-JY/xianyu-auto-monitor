@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -186,7 +187,10 @@ class XianyuCdpCollector(Collector):
         if not goofish_url(search_url, search=True):
             raise ValueError("请使用 https://www.goofish.com/search 开头的闲鱼搜索链接")
         with sync_playwright() as playwright:
-            browser = playwright.chromium.connect_over_cdp(endpoint, timeout=10000)
+            # Edge 关闭最后一个窗口后可能仍在运行，不要改动已有会话的下载设置。
+            connect = playwright.chromium.connect_over_cdp
+            options = {"no_defaults": True} if "no_defaults" in inspect.signature(connect).parameters else {}
+            browser = connect(endpoint, timeout=10000, **options)
             context = browser.contexts[0]
             page = context.new_page()
             keep_page_open = False
