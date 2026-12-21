@@ -1,78 +1,348 @@
-const state = { rules: [], records: [], settings: {}, lastRecordIds: new Set() };
+const state = { rules: [], records: [], settings: {}, page: 1, pending: new Set() };
+const pageSize = 20;
+let settingsDirty = false;
+let requestId = 0;
+let toastTimer;
 const $ = (selector) => document.querySelector(selector);
-const esc = (value = '') => String(value).replace(/[&<>'"]/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char]));
+const esc = (value = "") =>
+  String(value).replace(
+    /[&<>'"]/g,
+    (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[char],
+  );
 
-async function api(path, method = 'GET', body) {
-  const response = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+async function api(path, method = "GET", body) {
+  const response = await fetch(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || '请求失败');
+  if (!response.ok) throw new Error(data.error || "请求失败");
   return data;
 }
-function toast(message) { const node = $('#toast'); node.textContent = message; node.classList.add('show'); setTimeout(() => node.classList.remove('show'), 2600); }
-function go(view) { document.querySelectorAll('.view').forEach(n => n.classList.toggle('active', n.id === view)); document.querySelectorAll('.nav-link').forEach(n => n.classList.toggle('active', n.dataset.view === view)); }
-function formatPrice(value) { return `¥${Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`; }
+function toast(message) {
+  const node = $("#toast");
+  node.textContent = message;
+  node.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => node.classList.remove("show"), 3800);
+}
+
+function navigate() {
+  const hash = location.hash.slice(1);
+  const view = ["dashboard", "rules", "records", "settings"].includes(hash) ? hash : "dashboard";
+  document.querySelectorAll(".view").forEach((n) => n.classList.toggle("active", n.id === view));
+  document
+    .querySelectorAll(".nav-link")
+    .forEach((n) => n.classList.toggle("active", n.dataset.view === view));
+  window.scrollTo(0, 0);
+}
+window.addEventListener("hashchange", navigate);
+navigate();
+
+function formatPrice(value) {
+  return `¥${Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
+}
 
 function render() {
-  const rules = state.rules;
-  const records = state.records;
-  $('#rule-count').textContent = rules.length;
-  $('#stat-enabled').textContent = rules.filter(r => r.enabled).length;
-  $('#stat-today').textContent = records.filter(r => r.found_at?.startsWith(new Date().toLocaleDateString('sv-SE'))).length;
-  const dates = rules.map(r => r.last_run_at).filter(Boolean).sort(); $('#stat-last').textContent = dates.at(-1) || '—';
-  $('#recent-records').replaceWith(recordList(records.slice(0, 5), 'recent-records'));
-  $('#all-records').replaceWith(recordList(records, 'all-records'));
-  const box = $('#rules-list');
-  box.innerHTML = rules.length ? rules.map(ruleCard).join('') : '<div class="record-list empty">还没有规则。新建一个规则开始监控。</div>';
-  ['source_mode','page_wait_seconds','email_enabled','smtp_host','smtp_port','smtp_user','smtp_password','email_to'].forEach(key => { const node = $(`#${key}`); if (!node) return; if (node.type === 'checkbox') node.checked = Boolean(state.settings[key]); else node.value = state.settings[key] || ''; });
-  const browser = state.browser || { ready: false, message: '尚未打开闲鱼登录浏览器' };
-  $('#source-status').textContent = state.settings.source_mode === 'xianyu' ? '闲鱼浏览器会话' : '本地演示模式';
-  $('#browser-state').textContent = browser.ready ? '闲鱼浏览器已连接' : '尚未连接浏览器';
-  $('#browser-message').textContent = browser.message;
+  const { rules, records, settings, browser } = state;
+  $("#rule-count").textContent = rules.length;
+  $("#stat-enabled").textContent = rules.filter((r) => r.enabled).length;
+  const today = new Date().toLocaleDateString("sv-SE");
+  $("#stat-today").textContent = records.filter((r) => r.found_at?.startsWith(today)).length;
+  const latest = [...rules].sort((a, b) => b.last_run_at.localeCompare(a.last_run_at));
+  $("#stat-last").textContent = latest[0]?.last_run_at?.replace(today + " ", "") || "—";
+  recordList(records.slice(0, 5), "#recent-records");
+  renderHistory();
+  $("#activity").innerHTML =
+    latest
+      .slice(0, 4)
+      .map(
+        (r) => `
+    <div class="activity-row">
+      <b>${esc(r.name)}</b><span class="rule-state ${r.enabled ? "" : "off"}">${r.enabled ? "已启用" : "已暂停"}</span>
+      <span>${esc(r.running ? "检查中…" : r.last_status)}</span>
+      <time>${esc(r.last_run_at || "—")}</time>
+    </div>`,
+      )
+      .join("") || '<div class="empty">新建规则后可查看运行状态</div>';
+  renderRules();
+  if (!settingsDirty) {
+    for (const [key, value] of Object.entries(settings)) {
+      const node = document.getElementById(key);
+      if (!node || !$("#settings-form").contains(node)) continue;
+      if (node.type === "checkbox") node.checked = Boolean(value);
+      else node.value = value;
+    }
+    $("#smtp_password").placeholder = settings.has_smtp_password ? "已保存，留空保持不变" : "填写邮箱授权码";
+    $("#clear-row").hidden = !settings.has_smtp_password;
+  }
+  $("#source-status").textContent = settings.source_mode === "xianyu" ? "闲鱼浏览器会话" : "本地演示模式";
+  $("#browser-state").textContent = browser.ready ? "闲鱼浏览器已连接" : "尚未连接浏览器";
+  $("#browser-message").textContent = browser.message;
 }
-function recordList(records, id) {
-  const node = document.createElement('div'); node.id = id; node.className = `record-list${records.length ? '' : ' empty'}`;
-  node.innerHTML = records.length ? records.map(record => `<article class="record"><div class="record-icon">⌁</div><div class="record-main"><a href="${esc(record.url)}" target="_blank" rel="noreferrer">${esc(record.title)}</a><div class="record-meta">${esc(record.rule_name)} · ${esc(record.seller || '未知卖家')} · ${esc(record.published_text || '新发现')}</div></div><strong class="price">${formatPrice(record.price)}</strong><time class="record-time">${esc(record.found_at)}</time></article>`).join('') : (id === 'recent-records' ? '还没有命中记录。可在规则页点击“立即检查”验证流程。' : '暂无记录');
-  return node;
+
+function recordList(records, selector) {
+  const node = $(selector);
+  node.classList.toggle("empty", !records.length);
+  if (!records.length) {
+    node.textContent = state.records.length
+      ? "没有符合条件的记录"
+      : "暂无命中记录。可在监控规则中点击“立即检查”。";
+    return;
+  }
+  node.innerHTML = records
+    .map((record) => {
+      const drop = record.match_reason === "降价";
+      const safe = /^https:\/\/(www\.)?goofish\.com\//i.test(record.url);
+      return `<article class="record">
+      <span class="record-icon ${drop ? "drop" : ""}">${drop ? "降价" : "命中"}</span>
+      <div class="record-main">
+        ${safe ? `<a href="${esc(record.url)}" target="_blank" rel="noopener noreferrer">${esc(record.title)} ↗</a>` : esc(record.title)}
+        <div class="record-meta">${esc(record.rule_name)} · ${esc(record.seller || "未知卖家")}</div>
+      </div>
+      <strong class="price">${formatPrice(record.price)}${drop ? `<del>${formatPrice(record.previous_price)}</del>` : ""}</strong>
+      <time>${esc(record.found_at)}</time>
+    </article>`;
+    })
+    .join("");
+}
+
+function renderHistory() {
+  const term = $("#search").value.trim().toLowerCase();
+  const kind = $("#kind").value;
+  const sort = $("#sort").value;
+  const rows = state.records.filter(
+    (r) => (!kind || r.match_reason === kind) && (r.title + " " + r.rule_name).toLowerCase().includes(term),
+  );
+  if (sort !== "latest") rows.sort((a, b) => (a.price - b.price) * (sort === "cheap" ? 1 : -1));
+  const pages = Math.max(1, Math.ceil(rows.length / pageSize));
+  state.page = Math.min(pages, Math.max(1, state.page));
+  $("#prev").disabled = state.page === 1;
+  $("#next").disabled = state.page === pages;
+  $("#total").textContent = `共 ${rows.length} 条 · ${state.page} / ${pages} 页`;
+  recordList(rows.slice((state.page - 1) * pageSize, state.page * pageSize), "#all-records");
+}
+$(".filters").addEventListener("input", () => {
+  state.page = 1;
+  renderHistory();
+});
+$("#prev").onclick = () => {
+  state.page--;
+  renderHistory();
+};
+$("#next").onclick = () => {
+  state.page++;
+  renderHistory();
+};
+
+function renderRules() {
+  $("#rules-list").innerHTML =
+    state.rules.map(ruleCard).join("") ||
+    '<div class="record-list empty">还没有规则。新建一个规则开始监控。</div>';
 }
 function ruleCard(rule) {
-  const query = rule.keyword || rule.search_url;
-  const price = `${rule.min_price ?? '不限'} — ${rule.max_price ?? '不限'}`;
-  return `<article class="rule-card ${rule.enabled ? '' : 'off'}"><div class="rule-head"><div><div class="rule-name">${esc(rule.name)}</div><div class="rule-query">${esc(query)}</div></div><span class="rule-state">${rule.enabled ? '运行中' : '已暂停'}</span></div><div class="rule-details"><div class="rule-detail"><span>价格范围</span><b>${esc(price)}</b></div><div class="rule-detail"><span>检查间隔</span><b>${esc(rule.interval_seconds)} 秒</b></div><div class="rule-detail"><span>必须词</span><b>${esc(rule.required_terms || '—')}</b></div><div class="rule-detail"><span>排除词</span><b>${esc(rule.excluded_terms || '—')}</b></div></div><div class="rule-status">${esc(rule.last_status || '等待检查')}</div><div class="rule-actions"><button class="small-button run" data-run="${rule.id}">立即检查</button><button class="small-button" data-edit="${rule.id}">编辑</button><button class="small-button" data-toggle="${rule.id}">${rule.enabled ? '暂停' : '启用'}</button><button class="small-button danger" data-delete="${rule.id}">删除</button></div></article>`;
+  const id = esc(rule.id);
+  const running = rule.running || state.pending.has(rule.id);
+  const price = [rule.min_price, rule.max_price]
+    .map((p) => (p == null ? "不限" : formatPrice(p)))
+    .join(" — ");
+  return `<article class="rule-card ${rule.enabled ? "" : "off"}">
+    <div class="rule-head"><div><h2>${esc(rule.name)}</h2><div class="rule-query">${esc(rule.search_url || rule.keyword)}</div></div>
+      <span class="rule-state">${rule.enabled ? "已启用" : "已暂停"}</span>
+    </div>
+    <div class="rule-details">
+      <div><span>价格范围</span><b>${price}</b></div>
+      <div><span>检查间隔</span><b>${esc(rule.interval_seconds)} 秒</b></div>
+      <div><span>必须词 · ${rule.required_mode === "any" ? "任一" : "全部"}</span><b>${esc(rule.required_terms || "—")}</b></div>
+      <div><span>排除词</span><b>${esc(rule.excluded_terms || "—")}</b></div>
+    </div>
+    <div class="rule-status">${esc(rule.last_status)}<time>${esc(rule.last_run_at)}</time></div>
+    <div class="rule-actions">
+      <button class="run" data-run="${id}" ${running ? "disabled" : ""}>${running ? "检查中…" : "立即检查"}</button>
+      <button data-edit="${id}">编辑</button>
+      <button data-toggle="${id}">${rule.enabled ? "暂停" : "启用"}</button>
+      <button class="danger" data-delete="${id}">删除</button>
+    </div></article>`;
 }
-async function refresh(notify = false) {
-  try {
-    const data = await api('/api/bootstrap');
-    const nextIds = new Set(data.records.map(record => record.record_id));
-    const newRecords = notify ? data.records.filter(record => !state.lastRecordIds.has(record.record_id)) : [];
-    state.rules = data.rules; state.records = data.records; state.settings = data.settings; state.browser = data.browser; state.lastRecordIds = nextIds; render();
-    newRecords.forEach(desktopNotify); return data;
-  } catch (error) { $('#server-status').textContent = '连接服务失败'; toast(error.message); }
-}
-function desktopNotify(record) { if (Notification.permission === 'granted') new Notification(`命中：${record.title}`, { body: `${formatPrice(record.price)} · ${record.rule_name}` }); }
-function openModal(rule) {
-  const fields = ['id','name','keyword','search_url','min_price','max_price','required_terms','required_mode','excluded_terms','interval_seconds','enabled'];
-  fields.forEach(key => { const node = $(`#${key === 'id' ? 'rule-id' : key}`); if (!node) return; if (node.type === 'checkbox') node.checked = rule ? Boolean(rule[key]) : true; else node.value = rule?.[key] ?? (key === 'interval_seconds' ? 300 : ''); });
-  $('#modal-title').textContent = rule ? '编辑规则' : '新建规则'; $('#rule-modal').showModal();
-}
-function readRuleForm() { const pick = id => $(`#${id}`).value.trim(); return { name:pick('name'), keyword:pick('keyword'), search_url:pick('search_url'), min_price:pick('min_price'), max_price:pick('max_price'), required_terms:pick('required_terms'), required_mode:pick('required_mode'), excluded_terms:pick('excluded_terms'), interval_seconds:pick('interval_seconds'), enabled:$('#enabled').checked }; }
 
-document.addEventListener('click', async event => {
-  const btn = event.target.closest('button, [data-goto]'); if (!btn) return;
-  if (btn.dataset.goto) return go(btn.dataset.goto);
-  if (btn.matches('[data-close]')) return $('#rule-modal').close();
-  if (btn.id === 'new-rule' || btn.id === 'new-rule-top') return openModal();
-  const id = btn.dataset.run || btn.dataset.edit || btn.dataset.toggle || btn.dataset.delete; if (!id) return;
-  const rule = state.rules.find(item => item.id === id);
+async function refresh() {
+  const generation = ++requestId;
   try {
-    if (btn.dataset.edit) return openModal(rule);
-    if (btn.dataset.delete) { if (!confirm(`删除规则“${rule.name}”？`)) return; await api(`/api/rules/${id}`, 'DELETE'); toast('规则已删除'); return refresh(); }
-    if (btn.dataset.toggle) { await api(`/api/rules/${id}`, 'PUT', { ...rule, enabled: !rule.enabled }); toast(rule.enabled ? '规则已暂停' : '规则已启用'); return refresh(); }
-    if (btn.dataset.run) { btn.disabled = true; const result = await api(`/api/rules/${id}/run`, 'POST', {}); toast(result.status); return refresh(true); }
-  } catch (error) { toast(error.message); } finally { btn.disabled = false; }
+    const data = await api("/api/bootstrap");
+    if (generation !== requestId) return;
+    const fresh = state.lastIds ? data.records.filter((r) => !state.lastIds.has(r.record_id)) : [];
+    Object.assign(state, data);
+    state.lastIds = new Set(data.records.map((r) => r.record_id));
+    $("#server-status").textContent = "本地服务运行中";
+    $(".header-status").classList.remove("offline");
+    render();
+    fresh.forEach(desktopNotify);
+  } catch (error) {
+    if (generation !== requestId) return;
+    $("#server-status").textContent = "连接服务失败";
+    $(".header-status").classList.add("offline");
+    toast(error.message);
+  }
+}
+function desktopNotify(record) {
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+  try {
+    new Notification(`${record.match_reason}：${record.title}`, {
+      body: `${formatPrice(record.price)} · ${record.rule_name}`,
+      tag: record.record_id,
+    });
+  } catch {
+    toast("此浏览器无法显示桌面提醒");
+  }
+}
+
+function openModal(rule) {
+  document.querySelector("#form-error").textContent = "";
+  const fields = [
+    "id",
+    "name",
+    "keyword",
+    "search_url",
+    "min_price",
+    "max_price",
+    "required_terms",
+    "required_mode",
+    "excluded_terms",
+    "interval_seconds",
+    "enabled",
+  ];
+  fields.forEach((key) => {
+    const node = $(`#${key === "id" ? "rule-id" : key}`);
+    if (!node) return;
+    if (node.type === "checkbox") node.checked = rule ? Boolean(rule[key]) : true;
+    else
+      node.value = rule?.[key] ?? (key === "interval_seconds" ? 300 : key === "required_mode" ? "all" : "");
+  });
+  $("#modal-title").textContent = rule ? "编辑规则" : "新建规则";
+  $("#rule-modal").showModal();
+}
+function readRuleForm() {
+  const pick = (id) => $(`#${id}`).value.trim();
+  return {
+    name: pick("name"),
+    keyword: pick("keyword"),
+    search_url: pick("search_url"),
+    min_price: pick("min_price"),
+    max_price: pick("max_price"),
+    required_terms: pick("required_terms"),
+    required_mode: pick("required_mode"),
+    excluded_terms: pick("excluded_terms"),
+    interval_seconds: pick("interval_seconds"),
+    enabled: $("#enabled").checked,
+  };
+}
+
+document.addEventListener("click", async (event) => {
+  const btn = event.target.closest("button");
+  if (!btn) return;
+  if (btn.dataset.goto) {
+    location.hash = btn.dataset.goto;
+    return;
+  }
+  if (btn.matches("[data-close]")) return $("#rule-modal").close();
+  if (btn.id === "new-rule" || btn.id === "new-rule-top") return openModal();
+  const { run, edit, toggle, delete: remove } = btn.dataset;
+  const id = run || edit || toggle || remove;
+  if (!id) return;
+  const rule = state.rules.find((item) => item.id === id);
+  if (edit) return openModal(rule);
+  if (remove && !confirm(`删除规则“${rule.name}”？已命中的记录会保留。`)) return;
+  const path = "/api/rules/" + encodeURIComponent(id);
+  try {
+    btn.disabled = true;
+    if (remove) {
+      await api(path, "DELETE");
+      toast("规则已删除");
+    } else if (toggle) {
+      await api(path, "PUT", { enabled: !rule.enabled });
+      toast(rule.enabled ? "规则已暂停" : "规则已启用");
+    } else if (run) {
+      state.pending.add(id);
+      renderRules();
+      const result = await api(path + "/run", "POST", {});
+      toast(result.status);
+    }
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    if (run) state.pending.delete(id);
+    btn.disabled = false;
+    await refresh();
+  }
 });
-document.querySelectorAll('.nav-link').forEach(link => link.addEventListener('click', event => { event.preventDefault(); go(link.dataset.view); }));
-$('#rule-form').addEventListener('submit', async event => { event.preventDefault(); const id = $('#rule-id').value; try { await api(id ? `/api/rules/${id}` : '/api/rules', id ? 'PUT' : 'POST', readRuleForm()); $('#rule-modal').close(); toast(id ? '规则已更新' : '规则已创建'); await refresh(); go('rules'); } catch (error) { toast(error.message); } });
-$('#settings-form').addEventListener('submit', async event => { event.preventDefault(); try { state.settings = await api('/api/settings', 'POST', { source_mode:$('#source_mode').value, page_wait_seconds:$('#page_wait_seconds').value, email_enabled:$('#email_enabled').checked, smtp_host:$('#smtp_host').value.trim(), smtp_port:$('#smtp_port').value.trim(), smtp_user:$('#smtp_user').value.trim(), smtp_password:$('#smtp_password').value, email_to:$('#email_to').value.trim() }); toast('通知设置已保存'); await refresh(); } catch (error) { toast(error.message); } });
-$('#open-login').addEventListener('click', async () => { try { const result = await api('/api/browser/open-login', 'POST', {}); toast(result.message); await refresh(); } catch (error) { toast(error.message); } });
-$('#notification-test').addEventListener('click', async () => { if (!('Notification' in window)) return toast('当前浏览器不支持桌面提醒'); if (Notification.permission !== 'granted') await Notification.requestPermission(); if (Notification.permission === 'granted') { new Notification('蹲货助手测试提醒', { body: '桌面提醒已开启，命中好价时会显示在这里。' }); toast('测试提醒已发送'); } else toast('请在浏览器设置中允许通知'); });
-refresh().then(() => setInterval(() => refresh(true), 15000));
+
+$("#rule-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const id = $("#rule-id").value;
+  const submit = event.submitter;
+  try {
+    submit.disabled = true;
+    await api(
+      id ? "/api/rules/" + encodeURIComponent(id) : "/api/rules",
+      id ? "PUT" : "POST",
+      readRuleForm(),
+    );
+    $("#rule-modal").close();
+    toast(id ? "规则已更新" : "规则已创建");
+    location.hash = "rules";
+    await refresh();
+  } catch (error) {
+    $("#form-error").textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+$("#settings-form").addEventListener("input", () => {
+  settingsDirty = true;
+});
+$("#settings-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const payload = {};
+  for (const node of form.querySelectorAll("input,select")) {
+    payload[node.id] =
+      node.type === "checkbox" ? node.checked : node.type === "password" ? node.value : node.value.trim();
+  }
+  try {
+    for (const node of form.elements) node.disabled = true;
+    state.settings = await api("/api/settings", "POST", payload);
+    $("#smtp_password").value = "";
+    $("#clear_smtp_password").checked = false;
+    settingsDirty = false;
+    toast("设置已保存");
+    await refresh();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    for (const node of form.elements) node.disabled = false;
+  }
+});
+$("#open-login").addEventListener("click", async (event) => {
+  const btn = event.currentTarget;
+  try {
+    btn.disabled = true;
+    const result = await api("/api/browser/open-login", "POST", {});
+    toast(result.message);
+    await refresh();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
+$("#notification-test").addEventListener("click", async () => {
+  if (!("Notification" in window)) return toast("当前浏览器不支持桌面提醒");
+  if (Notification.permission !== "granted") await Notification.requestPermission();
+  if (Notification.permission === "granted") {
+    new Notification("蹲货助手测试提醒", { body: "桌面提醒已开启，命中好价时会显示在这里。" });
+    toast("测试提醒已发送");
+  } else toast("请在浏览器设置中允许通知");
+});
+refresh().then(() => setInterval(refresh, 15000));
