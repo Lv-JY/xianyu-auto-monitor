@@ -44,15 +44,27 @@ function formatPrice(value) {
   return `¥${Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
 }
 
+function sourceName(mode) {
+  return mode === "xianyu" ? "真实闲鱼" : "本地演示";
+}
+
 function render() {
   const { rules, records, settings, browser } = state;
   $("#rule-count").textContent = rules.length;
   $("#stat-enabled").textContent = rules.filter((r) => r.enabled).length;
   const today = new Date().toLocaleDateString("sv-SE");
-  $("#stat-today").textContent = records.filter((r) => r.found_at?.startsWith(today)).length;
+  const activeRecords = records.filter((r) => r.source_mode === settings.source_mode);
+  $("#today-source").textContent = sourceName(settings.source_mode);
+  $("#dashboard-mode").textContent =
+    settings.source_mode === "demo"
+      ? "当前为本地演示，切换到闲鱼浏览器会话后才会自动检查真实商品。"
+      : browser.ready
+        ? "闲鱼浏览器已连接，保持登录以便自动检查。"
+        : "闲鱼浏览器未连接，请在通知设置中打开登录浏览器。";
+  $("#stat-today").textContent = activeRecords.filter((r) => r.found_at?.startsWith(today)).length;
   const latest = [...rules].sort((a, b) => b.last_run_at.localeCompare(a.last_run_at));
   $("#stat-last").textContent = latest[0]?.last_run_at?.replace(today + " ", "") || "—";
-  recordList(records.slice(0, 5), "#recent-records");
+  recordList(activeRecords.slice(0, 5), "#recent-records");
   renderHistory();
   $("#activity").innerHTML =
     latest
@@ -67,6 +79,7 @@ function render() {
       )
       .join("") || '<div class="empty">新建规则后可查看运行状态</div>';
   renderRules();
+  if ($("#checks-modal").open) renderChecks();
   if (!settingsDirty) {
     for (const [key, value] of Object.entries(settings)) {
       const node = document.getElementById(key);
@@ -90,9 +103,12 @@ function recordList(records, selector) {
   const node = $(selector);
   node.classList.toggle("empty", !records.length);
   if (!records.length) {
-    node.textContent = state.records.length
-      ? "没有符合条件的记录"
-      : "暂无命中记录。可在监控规则中点击“立即检查”。";
+    node.textContent =
+      selector === "#recent-records" && state.records.length
+        ? "当前采集源还没有命中记录。可在命中记录页查看其他来源。"
+        : state.records.length
+          ? "没有符合条件的记录"
+          : "暂无命中记录。可在监控规则中点击“立即检查”。";
     return;
   }
   node.innerHTML = records
@@ -102,8 +118,8 @@ function recordList(records, selector) {
       return `<article class="record">
       <span class="record-icon ${drop ? "drop" : ""}">${drop ? "降价" : "命中"}</span>
       <div class="record-main">
-        ${safe ? `<a href="${esc(record.url)}" target="_blank" rel="noopener noreferrer">${esc(record.title)} ↗</a>` : esc(record.title)}
-        <div class="record-meta">${esc(record.rule_name)} · ${esc(record.seller || "未知卖家")}</div>
+        ${safe ? `<a title="${esc(record.title)}" href="${esc(record.url)}" target="_blank" rel="noopener noreferrer">${esc(record.title)} ↗</a>` : esc(record.title)}
+        <div class="record-meta">${sourceName(record.source_mode)} · ${esc(record.rule_name)} · ${esc(record.seller || "未知卖家")}</div>
       </div>
       <strong class="price">${formatPrice(record.price)}${drop ? `<del>${formatPrice(record.previous_price)}</del>` : ""}</strong>
       <time>${esc(record.found_at)}</time>
@@ -115,9 +131,13 @@ function recordList(records, selector) {
 function renderHistory() {
   const term = $("#search").value.trim().toLowerCase();
   const kind = $("#kind").value;
+  const source = $("#history-source").value;
   const sort = $("#sort").value;
   const rows = state.records.filter(
-    (r) => (!kind || r.match_reason === kind) && (r.title + " " + r.rule_name).toLowerCase().includes(term),
+    (r) =>
+      (!source || r.source_mode === source) &&
+      (!kind || r.match_reason === kind) &&
+      (r.title + " " + r.rule_name).toLowerCase().includes(term),
   );
   if (sort !== "latest") rows.sort((a, b) => (a.price - b.price) * (sort === "cheap" ? 1 : -1));
   const pages = Math.max(1, Math.ceil(rows.length / pageSize));
@@ -145,6 +165,32 @@ function renderRules() {
     state.rules.map(ruleCard).join("") ||
     '<div class="record-list empty">还没有规则。新建一个规则开始监控。</div>';
 }
+function renderChecks() {
+  const modal = $("#checks-modal");
+  const rule = state.rules.find((r) => r.id === modal.dataset.rule);
+  if (!rule) return modal.close();
+  $("#checks-title").textContent = "检查日志 · " + rule.name;
+  $("#checks-list").innerHTML =
+    (rule.checks || [])
+      .map((entry) => {
+        const error = entry.failed || entry.email_error;
+        const detail = entry.failed
+          ? entry.status
+          : `发现 ${entry.checked} 件 · 符合 ${entry.matched} 件 · 去重 ${entry.repeated} 件 · 降价 ${entry.drops} 件`;
+        const counts = Object.entries(entry.excluded || {})
+          .map(([reason, n]) => `${reason} ${n} 件`)
+          .join(" · ");
+        return `<article class="check-log">
+      <div><time>${esc(entry.at)}</time><span class="rule-state ${error ? "error" : ""}">${entry.failed ? "检查失败" : entry.email_error ? "邮件失败" : "新增 " + esc(entry.hits) + " 件"}</span></div>
+      <small>${sourceName(entry.source_mode)} · ${entry.scheduled ? "自动" : "手动"}检查${entry.published_days ? " · " + esc(entry.published_days) + " 天内发布" : ""}</small>
+      <p>${esc(detail)}</p>
+      ${counts ? `<small>${esc(counts)}</small>` : ""}
+      ${entry.email_error ? `<small class="danger">${esc(entry.email_error)}</small>` : ""}
+    </article>`;
+      })
+      .join("") || '<div class="empty">暂无检查日志。运行一次规则后可查看明细。</div>';
+}
+
 function ruleCard(rule) {
   const id = esc(rule.id);
   const running = rule.running || state.pending.has(rule.id);
@@ -152,7 +198,8 @@ function ruleCard(rule) {
     .map((p) => (p == null ? "不限" : formatPrice(p)))
     .join(" — ");
   return `<article class="rule-card ${rule.enabled ? "" : "off"}">
-    <div class="rule-head"><div><h2>${esc(rule.name)}</h2><div class="rule-query">${esc(rule.search_url || rule.keyword)}</div></div>
+    <div class="rule-head"><div><h2>${esc(rule.name)}</h2><div class="rule-query">${esc(rule.search_url || rule.keyword)}</div>
+      ${rule.published_days ? `<small>闲鱼 · ${esc(rule.published_days)} 天内发布</small>` : ""}</div>
       <span class="rule-state">${rule.enabled ? "已启用" : "已暂停"}</span>
     </div>
     <div class="rule-details">
@@ -161,7 +208,10 @@ function ruleCard(rule) {
       <div><span>必须词 · ${rule.required_mode === "any" ? "任一" : "全部"}</span><b>${esc(rule.required_terms || "—")}</b></div>
       <div><span>排除词</span><b>${esc(rule.excluded_terms || "—")}</b></div>
     </div>
-    <div class="rule-status">${esc(rule.last_status)}<time>${esc(rule.last_run_at)}</time></div>
+    <div class="rule-status">
+      <div>${esc(rule.last_status)}<time>${esc(rule.last_run_at)}</time></div>
+      <button class="text-button" data-checks="${id}">检查日志 →</button>
+    </div>
     <div class="rule-actions">
       <button class="run" data-run="${id}" ${running ? "disabled" : ""}>${running ? "检查中…" : "立即检查"}</button>
       <button data-preview="${id}" ${running ? "disabled" : ""}>闲鱼试搜</button>
@@ -210,6 +260,7 @@ function desktopNotify(records) {
       window.focus();
       $("#search").value = "";
       $("#kind").value = "";
+      $("#history-source").value = "";
       $("#sort").value = "latest";
       state.page = 1;
       renderHistory();
@@ -234,14 +285,15 @@ function openModal(rule) {
     "required_mode",
     "excluded_terms",
     "interval_seconds",
+    "published_days",
     "enabled",
   ];
+  const defaults = { interval_seconds: 300, required_mode: "all", published_days: 0 };
   fields.forEach((key) => {
     const node = $(`#${key === "id" ? "rule-id" : key}`);
     if (!node) return;
     if (node.type === "checkbox") node.checked = rule ? Boolean(rule[key]) : true;
-    else
-      node.value = rule?.[key] ?? (key === "interval_seconds" ? 300 : key === "required_mode" ? "all" : "");
+    else node.value = rule?.[key] ?? defaults[key] ?? "";
   });
   $("#modal-title").textContent = rule ? "编辑规则" : "新建规则";
   $("#rule-modal").showModal();
@@ -258,6 +310,7 @@ function readRuleForm() {
     required_mode: pick("required_mode"),
     excluded_terms: pick("excluded_terms"),
     interval_seconds: pick("interval_seconds"),
+    published_days: Number(pick("published_days")),
     enabled: $("#enabled").checked,
   };
 }
@@ -269,7 +322,9 @@ async function previewRule(rule, path) {
   const modal = $("#preview-modal");
   const status = $("#preview-status");
   $("#preview-title").textContent = "闲鱼试搜 · " + rule.name;
-  status.textContent = "正在读取闲鱼搜索页…";
+  status.textContent = rule.published_days
+    ? `正在筛选 ${rule.published_days} 天内发布的商品…`
+    : "正在读取闲鱼搜索页…";
   $("#preview-summary").textContent = "";
   $("#preview-items").replaceChildren();
   modal.scrollTop = 0;
@@ -277,7 +332,8 @@ async function previewRule(rule, path) {
   try {
     const result = await api(path + "/preview", "POST", {});
     if (request !== previewRequest) return;
-    status.textContent = result.status;
+    const windowLabel = rule.published_days && result.rows ? `${rule.published_days} 天内发布 · ` : "";
+    status.textContent = windowLabel + result.status;
     const rows = result.rows || [];
     if (rows.length) {
       const prices = rows.map((item) => item.price);
@@ -315,6 +371,14 @@ document.addEventListener("click", async (event) => {
     return;
   }
   if (btn.matches("[data-close]")) return btn.closest("dialog").close();
+  if (btn.dataset.checks) {
+    const modal = $("#checks-modal");
+    modal.dataset.rule = btn.dataset.checks;
+    renderChecks();
+    modal.showModal();
+    modal.scrollTop = 0;
+    return;
+  }
   if (btn.id === "new-rule" || btn.id === "new-rule-top") return openModal();
   const { run, preview, edit, toggle, delete: remove } = btn.dataset;
   const id = run || preview || edit || toggle || remove;

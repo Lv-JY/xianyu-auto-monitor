@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from collectors import (
+    PUBLISH_WINDOWS,
     DemoCollector,
     XianyuCdpCollector,
     browser_status,
@@ -57,6 +58,7 @@ def default_store() -> dict[str, Any]:
                 "required_mode": "all",
                 "excluded_terms": "求购,维修,配件,空壳",
                 "interval_seconds": 300,
+                "published_days": 0,
                 "enabled": True,
                 "last_run_at": "",
                 "last_status": "等待首次检查",
@@ -90,7 +92,10 @@ def load_store() -> dict[str, Any]:
             if not isinstance(stored[key], list):
                 raise TypeError(key)
         stored["settings"] = {**store["settings"], **stored.get("settings", {})}
+        for record in stored["records"]:
+            record.setdefault("source_mode", "demo" if str(record["id"]).startswith("demo-") else "xianyu")
         for rule in stored["rules"]:
+            rule.setdefault("published_days", 0)
             if not rule.get("required_mode"):
                 rule["required_mode"] = "all"
         if not stored["settings"]["smtp_port"]:
@@ -232,15 +237,37 @@ def replace_rule(rule: dict[str, Any], **changes: Any) -> None:
     commit(rules=[rule if r["id"] == rule["id"] else r for r in STORE["rules"]], **changes)
 
 
-def record_hits(rule: dict[str, Any], candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def log_check(rule: dict[str, Any], scheduled: bool, status: str, **details: Any) -> None:
+    rule["last_run_at"] = now()
+    rule["last_status"] = status
+    entry = {
+        "at": rule["last_run_at"],
+        "status": status,
+        "source_mode": STORE["settings"]["source_mode"],
+        "scheduled": scheduled,
+        "published_days": rule.get("published_days", 0)
+        if STORE["settings"]["source_mode"] == "xianyu"
+        else 0,
+        **details,
+    }
+    rule["checks"] = [entry, *rule.get("checks", [])[:9]]
+
+
+def record_hits(
+    rule: dict[str, Any], candidates: list[dict[str, Any]], scheduled: bool = False
+) -> list[dict[str, Any]]:
     """在锁内完成全局去重、降价判断和落盘。"""
     hits = []
+    matched = 0
+    excluded: dict[str, int] = {}
     seen = dict.fromkeys(STORE["seen_ids"])
     prices = STORE["lowest_prices"].copy()
     for item in candidates:
         passed, reason = match(rule, item)
         if not passed:
+            excluded[reason] = excluded.get(reason, 0) + 1
             continue
+        matched += 1
         key, price = item["id"], item["price"]
         previous = prices.get(key)
         if key in seen:
@@ -262,16 +289,30 @@ def record_hits(rule: dict[str, Any], candidates: list[dict[str, Any]]) -> list[
                 "record_id": str(uuid.uuid4()),
                 "rule_id": rule["id"],
                 "rule_name": rule["name"],
+                "source_mode": STORE["settings"]["source_mode"],
                 "found_at": now(),
                 "match_reason": reason,
                 "previous_price": previous,
             }
         )
     ids = list(seen)[-5000:]
-    rule["last_run_at"] = now()
-    rule["last_status"] = f"检查完成，发现 {len(candidates)} 个，命中 {len(hits)} 个"
-    if not candidates and STORE["settings"]["source_mode"] == "xianyu":
-        rule["last_status"] = "检查完成，闲鱼未找到相关商品"
+    repeated = matched - len(hits)
+    status = f"发现 {len(candidates)} 件，符合 {matched} 件，新增记录 {len(hits)} 件"
+    if repeated:
+        status += f"（去重 {repeated} 件）"
+    if not candidates:
+        status = "检查完成，未找到相关商品"
+    log_check(
+        rule,
+        scheduled,
+        status,
+        checked=len(candidates),
+        matched=matched,
+        excluded=excluded,
+        repeated=repeated,
+        hits=len(hits),
+        drops=sum(r["match_reason"] == "降价" for r in hits),
+    )
     replace_rule(
         rule,
         seen_ids=ids,
@@ -310,7 +351,9 @@ def run_rule(rule_id: str, *, scheduled: bool = False, preview: bool = False) ->
             )
             with LOCK:
                 if not preview and any(r is rule for r in STORE["rules"]) and settings is STORE["settings"]:
-                    replace_rule({**rule, "last_run_at": now(), "last_status": f"检查失败：{message}"})
+                    failed = rule.copy()
+                    log_check(failed, scheduled, f"检查失败：{message}", failed=True)
+                    replace_rule(failed)
             raise RuntimeError(message) from error
 
         with LOCK:
@@ -333,7 +376,7 @@ def run_rule(rule_id: str, *, scheduled: bool = False, preview: bool = False) ->
                 summary = f"搜索到 {len(rows)} 件商品，{count} 件符合规则" if rows else "闲鱼未找到相关商品"
                 return {"rows": rows, "status": summary}
             updated = rule.copy()
-            hits = record_hits(updated, candidates)
+            hits = record_hits(updated, candidates, scheduled)
             status = updated["last_status"]
         if hits and settings["email_enabled"]:
             with LOCK:
@@ -343,7 +386,9 @@ def run_rule(rule_id: str, *, scheduled: bool = False, preview: bool = False) ->
                 status += " · " + email_error
                 with LOCK:
                     if any(r is updated for r in STORE["rules"]):
-                        replace_rule({**updated, "last_status": status})
+                        last, *older = updated["checks"]
+                        checks = [{**last, "status": status, "email_error": email_error}, *older]
+                        replace_rule({**updated, "last_status": status, "checks": checks})
         return {"hits": hits, "checked": len(candidates), "status": status}
     finally:
         with LOCK:
@@ -413,6 +458,9 @@ def normalize_rule(payload: dict[str, Any], existing: dict[str, Any] | None = No
     minimum, maximum = number("min_price"), number("max_price")
     if minimum is not None and maximum is not None and minimum > maximum:
         raise ValueError("最低价格不能大于最高价格")
+    days = integer(values.get("published_days", 0), 0, 14, "发布时间")
+    if days not in PUBLISH_WINDOWS:
+        raise ValueError("请选择不限、3 天内、7 天内或 14 天内发布")
     mode = values.get("required_mode") or "all"
     if mode not in ("all", "any") or not isinstance(values.get("enabled", True), bool):
         raise ValueError("规则选项无效")
@@ -426,10 +474,12 @@ def normalize_rule(payload: dict[str, Any], existing: dict[str, Any] | None = No
         "required_terms": field("required_terms"),
         "required_mode": mode,
         "excluded_terms": field("excluded_terms"),
+        "published_days": days,
         "interval_seconds": integer(values.get("interval_seconds", 300), 30, 2147483647, "检查间隔"),
         "enabled": values.get("enabled", True),
         "last_run_at": source.get("last_run_at", ""),
         "last_status": source.get("last_status", "等待首次检查"),
+        "checks": source.get("checks", []),
     }
 
 
@@ -518,7 +568,15 @@ class AppHandler(SimpleHTTPRequestHandler):
             elif method == "POST" and self.path == "/api/settings":
                 with LOCK:
                     settings = normalize_settings(payload, STORE["settings"])
-                    commit(settings=settings)
+                    if settings["source_mode"] != STORE["settings"]["source_mode"]:
+                        # 上一个模式的时间戳不应推迟新采集源的第一次检查。
+                        rules = [
+                            {**r, "last_run_at": "", "last_status": "已切换采集源，等待检查"}
+                            for r in STORE["rules"]
+                        ]
+                        commit(settings=settings, rules=rules)
+                    else:
+                        commit(settings=settings)
                     result = public_settings(settings)
             elif method == "POST" and self.path == "/api/browser/open-login":
                 result = open_xianyu_browser()

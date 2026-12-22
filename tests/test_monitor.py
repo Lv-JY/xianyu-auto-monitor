@@ -28,6 +28,50 @@ class MonitorTests(unittest.TestCase):
         with patch.object(app.DemoCollector, "collect", return_value=[dict(ITEM, price=price)]):
             return app.run_rule(RULE)["hits"]
 
+    def test_publish_window_validation_and_edits(self):
+        for days in (0, 3, 7, 14):
+            rule = app.normalize_rule({"published_days": str(days)}, app.find_rule(RULE))
+            self.assertEqual(app.normalize_rule({"enabled": False}, rule)["published_days"], days)
+        for invalid in (-1, 1, 6, 15, True, 3.5):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                app.normalize_rule({"published_days": invalid}, app.find_rule(RULE))
+
+    def test_check_log_counts_and_history(self):
+        app.STORE["settings"].update(source_mode="xianyu", price_drop_enabled=True)
+        app.find_rule(RULE)["published_days"] = 7
+        with patch.object(app.XianyuCdpCollector, "collect") as collect:
+            collect.return_value = [
+                ITEM,
+                dict(ITEM, id="other", price=1000),
+                dict(ITEM, id="third", title="N100 配件"),
+            ]
+            app.run_rule(RULE, scheduled=True)
+            app.run_rule(RULE)
+            collect.return_value = [dict(ITEM, price=450)]
+            app.run_rule(RULE)
+            collect.side_effect = RuntimeError("登录过期")
+            with self.assertRaises(RuntimeError):
+                app.run_rule(RULE)
+        fail, drop, repeat, first = app.load_store()["rules"][0]["checks"]
+        self.assertTrue(fail["failed"])
+        self.assertEqual(drop["drops"], 1)
+        self.assertTrue(first["scheduled"])
+        self.assertEqual(first["published_days"], 7)
+        self.assertEqual(first["source_mode"], "xianyu")
+        self.assertEqual(first["excluded"], {"高于最高价格": 1, "包含排除词": 1})
+        self.assertEqual((first["checked"], first["matched"], first["hits"]), (3, 1, 1))
+        self.assertEqual((repeat["matched"], repeat["repeated"], repeat["hits"]), (1, 1, 0))
+        self.assertEqual(app.STORE["records"][0]["source_mode"], "xianyu")
+        self.assertEqual(app.normalize_rule({"checks": []}, app.find_rule(RULE))["checks"][0], fail)
+
+    def test_check_log_retention(self):
+        self.check_price(450)
+        for _ in range(12):
+            self.check_price(450)
+        entries = app.load_store()["rules"][0]["checks"]
+        self.assertEqual(len(entries), 10)
+        self.assertTrue(all(entry["repeated"] == 1 for entry in entries))
+
     def test_matching(self):
         rule = dict(app.find_rule(RULE), required_terms="n100，16g")
         self.assertFalse(app.match(rule, ITEM)[0])
@@ -69,6 +113,7 @@ class MonitorTests(unittest.TestCase):
         old = app.default_store()
         old.pop("lowest_prices")
         old["rules"][0]["required_mode"] = ""
+        old["rules"][0].pop("published_days")
         old["settings"].pop("price_drop_enabled")
         old["settings"]["smtp_port"] = "465"
         old["records"] = [ITEM]
@@ -76,6 +121,8 @@ class MonitorTests(unittest.TestCase):
         app.save_store(old)
         app.STORE = app.load_store()
         self.assertEqual(app.STORE["rules"][0]["required_mode"], "all")
+        self.assertEqual(app.STORE["rules"][0]["published_days"], 0)
+        self.assertEqual(app.STORE["records"][0]["source_mode"], "xianyu")
         self.assertEqual(app.STORE["settings"]["smtp_port"], 465)
         self.assertFalse(app.STORE["settings"]["price_drop_enabled"])
         app.STORE["settings"]["price_drop_enabled"] = True
@@ -176,6 +223,7 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(len(self.check_price(499)), 1)
             client.assert_called_once()
         self.assertIn("邮件发送失败", app.find_rule(RULE)["last_status"])
+        self.assertIn("邮件发送失败", app.load_store()["rules"][0]["checks"][0]["email_error"])
         self.assertNotIn("fake", app.find_rule(RULE)["last_status"])
         self.assertEqual(self.check_price(499), [])
         self.assertNotIn("失败", app.find_rule(RULE)["last_status"])
@@ -217,8 +265,15 @@ class MonitorTests(unittest.TestCase):
             finally:
                 conn.close()
 
-        app.STORE["records"] = [ITEM] * 125
+        app.STORE["records"] = [ITEM] * 124
         with patch.object(app, "browser_status", return_value={}):
+            self.check_price(430)
+            self.assertFalse(app.is_due(app.find_rule(RULE)))
+            request({"source_mode": "xianyu"})
+            self.assertTrue(app.is_due(app.find_rule(RULE)))
+            self.assertEqual(request()["records"][0]["source_mode"], "demo")
+            self.assertEqual(app.find_rule(RULE)["checks"][0]["source_mode"], "demo")
+            request({"source_mode": "demo"})
             request({}, 403, {"Origin": "https://example.org"})
             request([], 400)
             request({"source_mode": "bad"}, 400)

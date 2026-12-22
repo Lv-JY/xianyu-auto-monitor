@@ -49,7 +49,7 @@
             <div>
               <p class="eyebrow">MONITORING CENTER</p>
               <h1>今天的蹲货情况</h1>
-              <p class="muted">保持本地服务运行，命中商品会自动出现在这里。</p>
+              <p id="dashboard-mode" class="muted">保持本地服务运行，命中商品会自动出现在这里。</p>
             </div>
             <button class="primary" id="new-rule-top">+ 新建规则</button>
           </div>
@@ -57,7 +57,9 @@
             <article>
               <span>启用规则</span><strong id="stat-enabled">0</strong><em>自动检查已开启</em>
             </article>
-            <article><span>今日命中</span><strong id="stat-today">0</strong><em>按本地日期统计</em></article>
+            <article>
+              <span>今日命中</span><strong id="stat-today">0</strong><em id="today-source">当前采集源</em>
+            </article>
             <article><span>最近检查</span><strong id="stat-last">—</strong><em>最近一次运行时间</em></article>
           </div>
           <div class="section-title">
@@ -97,6 +99,11 @@
           </div>
           <div class="filters">
             <input id="search" type="search" aria-label="搜索商品或规则" placeholder="搜索商品或规则名称" />
+            <select id="history-source" aria-label="记录来源">
+              <option value="">全部来源</option>
+              <option value="xianyu">真实闲鱼</option>
+              <option value="demo">本地演示</option>
+            </select>
             <select id="kind" aria-label="命中类型">
               <option value="">全部类型</option>
               <option value="降价">仅降价</option>
@@ -182,6 +189,14 @@
         </section>
       </main>
     </div>
+    <dialog id="checks-modal" aria-labelledby="checks-title">
+      <div class="modal-head">
+        <h2 id="checks-title">检查日志</h2>
+        <button class="icon-button" type="button" aria-label="关闭日志" data-close>×</button>
+      </div>
+      <p class="hint">保留最近 10 次自动和手动检查。试搜不写入日志。</p>
+      <div id="checks-list"></div>
+    </dialog>
     <dialog id="preview-modal" aria-labelledby="preview-title">
       <div class="modal-head">
         <h2 id="preview-title">闲鱼试搜</h2>
@@ -208,7 +223,17 @@
             >检查间隔（秒）<input id="interval_seconds" required type="number" min="30" value="300"
           /></label>
         </div>
-        <label>搜索关键词<input id="keyword" placeholder="如：N100 小主机" /></label>
+        <div class="form-grid">
+          <label>搜索关键词<input id="keyword" placeholder="如：N100 小主机" /></label>
+          <label
+            >闲鱼发布时间<select id="published_days">
+              <option value="0">沿用网页默认</option>
+              <option value="3">3 天内</option>
+              <option value="7">7 天内</option>
+              <option value="14">14 天内</option>
+            </select></label
+          >
+        </div>
         <label
           >或搜索链接（优先使用）<input
             id="search_url"
@@ -230,7 +255,7 @@
         </div>
         <label>排除词<input id="excluded_terms" placeholder="求购, 维修, 配件, 空壳" /></label>
         <label class="check-row"><input id="enabled" type="checkbox" checked /> 保存后立即启用</label>
-        <p class="hint">多个词请用逗号分隔。真实采集连接前，可用“立即检查”验证筛选和去重。</p>
+        <p class="hint">多个词请用逗号分隔。发布时间仅用于闲鱼试搜和真实采集。</p>
         <div id="form-error" role="alert"></div>
         <div class="form-actions">
           <button class="secondary" type="button" data-close>取消</button

@@ -304,6 +304,10 @@ time,
   grid-template-columns: minmax(100px, 1fr) auto 2fr auto;
 }
 .record-main a {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   font-size: 16px;
   font-weight: 600;
 }
@@ -410,7 +414,7 @@ small {
   border-color: transparent;
 }
 .filters {
-  grid-template-columns: 2fr 1fr 1fr;
+  grid-template-columns: 2fr 1fr 1fr 1.2fr;
   margin-bottom: 16px;
   gap: 12px;
 }
@@ -627,9 +631,7 @@ input[type="checkbox"] {
   .filters {
     grid-template-columns: 1fr 1fr;
   }
-  .filters input {
-    grid-column: 1/-1;
-  }
+
   .settings-card .form-grid {
     grid-template-columns: 1fr;
   }
@@ -669,7 +671,8 @@ dialog .form-actions {
   }
 }
 
-#preview-title, .preview-row {
+#preview-title,
+.preview-row {
   overflow-wrap: anywhere;
 }
 #preview-status {
@@ -696,9 +699,43 @@ dialog .form-actions {
   font-weight: 600;
 }
 
-#mode-note, #preview-summary {
+#mode-note,
+#preview-summary {
   color: var(--teal);
   font-size: 14px;
   font-weight: 550;
   margin-bottom: 6px;
+}
+
+.rule-status time {
+  display: block;
+}
+.rule-status .text-button {
+  font-size: 13px;
+}
+#checks-title,
+.check-log {
+  overflow-wrap: anywhere;
+}
+.check-log {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.check-log > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.check-log time {
+  font-weight: 650;
+  color: var(--ink);
+}
+.check-log small {
+  margin-top: 4px;
+}
+.check-log .error {
+  background: #ffebda;
+  color: #a73922;
 }

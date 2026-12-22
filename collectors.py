@@ -167,6 +167,9 @@ SEARCH_SNAPSHOT = r"""
 """
 
 
+PUBLISH_WINDOWS = (0, 3, 7, 14)
+
+
 class XianyuCdpCollector(Collector):
     """连接用户已登录的可见 Chrome，不规避登录、验证码或风控。"""
 
@@ -197,7 +200,11 @@ class XianyuCdpCollector(Collector):
             try:
                 deadline = time.monotonic() + self.wait_ms / 1000
                 page.goto(search_url, wait_until="domcontentloaded", timeout=self.wait_ms)
-                return self._wait_for_items(page, deadline)
+                items = self._wait_for_items(page, deadline)
+                days = rule.get("published_days", 0)
+                if not days or not items:
+                    return items
+                return self._filter_by_age(page, deadline, days)
             except Exception as error:
                 keep_page_open = self.keep_failed
                 if "Timeout" in type(error).__name__:
@@ -209,6 +216,41 @@ class XianyuCdpCollector(Collector):
                 if not keep_page_open:
                     page.close()
                 browser.close()
+
+    def _filter_by_age(self, page: Any, deadline: float, days: int) -> list[dict[str, Any]]:
+        """使用闲鱼页面上的发布时间选项，确认旧列表已替换，避免混入未筛选的结果。"""
+        if days not in PUBLISH_WINDOWS or not days:
+            raise ValueError("发布时间范围无效")
+        label = f"{days}天内"
+        titles = page.locator('span[class*="search-select-title"]')
+        selected = titles.filter(has_text=re.compile(f"^{label}$"))
+        if not selected.count():
+            menu = titles.filter(has_text=re.compile(r"^(新发布|3天内|7天内|14天内)$"))
+            if menu.count() != 1:
+                raise RuntimeError("未找到闲鱼的发布时间菜单，已停止本次检查")
+            from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+            def remaining_ms() -> int:
+                return max(1, int((deadline - time.monotonic()) * 1000))
+
+            try:
+                old = page.locator('a[class*="feeds-item-wrap"]').first.element_handle(
+                    timeout=min(3000, remaining_ms())
+                )
+                menu.hover(timeout=min(3000, remaining_ms()))
+                option = page.locator('[class*="search-select-item--"]').filter(
+                    has_text=re.compile(f"^{label}$")
+                )
+                option.click(timeout=min(3000, remaining_ms()))
+                page.mouse.move(0, 0)
+                selected.wait_for(state="visible", timeout=min(3000, remaining_ms()))
+                old.wait_for_element_state("hidden", timeout=remaining_ms())
+            except PlaywrightTimeout as error:
+                raise RuntimeError(f"未确认闲鱼已切换到{label}发布，已跳过本次检查") from error
+        items = self._wait_for_items(page, deadline)
+        if not selected.is_visible():
+            raise RuntimeError("闲鱼发布时间筛选已失效，已跳过本次检查")
+        return items
 
     def _wait_for_items(self, page: Any, deadline: float) -> list[dict[str, Any]]:
         previous = None

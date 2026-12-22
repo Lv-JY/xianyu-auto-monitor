@@ -98,5 +98,37 @@ class SearchDomTest(unittest.TestCase):
                 self.assertEqual(item["title"], ROW["title"])
                 self.assertEqual(item["price"], 450.5)
                 self.assertEqual(item["seller"], ROW["seller"])
+
+                # 完全本地的搜索页，先显示旧结果，选中时间后异步替换。
+                html = (
+                    """
+                  <span class="search-select-title--fixture">新发布</span>
+                  <button class="search-select-item--fixture" onclick="applyFilter()">3天内</button>
+                  <script>
+                    function applyFilter() {
+                      document.querySelector('span').textContent='3天内';
+                      setTimeout(() => {
+                        const a = document.querySelector('a');
+                        const fresh = a.cloneNode(true);
+                        fresh.href='/item?id=84';
+                        a.replaceWith(fresh);
+                      }, 150);
+                    }
+                  </script>"""
+                    + card
+                )
+                page.route(
+                    "**/*",
+                    lambda route: route.fulfill(
+                        status=200, content_type="text/html; charset=utf-8", body=html
+                    ),
+                )
+                page.goto("https://www.goofish.com/search?q=example")
+                collector = c.XianyuCdpCollector()
+                results = collector._filter_by_age(page, time.monotonic() + 5, 3)
+                self.assertEqual([r["id"] for r in results], ["xianyu-84"])
+                page.set_content(card)
+                with self.assertRaisesRegex(RuntimeError, "发布时间菜单"):
+                    collector._filter_by_age(page, time.monotonic() + 2, 7)
             finally:
                 browser.close()
